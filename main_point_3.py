@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Script principal para simular la formación de imágenes de una muestra biológica
 utilizando un microscopio con contraste de fase (Punto 3).
@@ -13,92 +12,153 @@ Curso: Instrumentos Ópticos
 
 import numpy as np
 import matplotlib.pyplot as plt
-from src.constants import (
-    LONGITUD_ONDA, DISTANCIA_FOCAL_TL, DISTANCIA_FOCAL_MO, APERTURA_NUMERICA_MO,
-    N_MALLA, ANCHO_MUESTRA_BIO
-)
-from src.optical_system import propagar_abcd
-from src.phase_contrast import disenar_pupila_contraste_fase, cargar_muestra_biologica
+from numpy.fft import fft2, ifft2, fftshift, ifftshift, fftfreq
+
+# Parámetros del microscopio
+LAMBDA = 533e-9
+NA = 0.5
+MAG = 20
+f_TL = 200e-3
+f_MO = f_TL / MAG   
+
+ANCHO_MUESTRA = 390e-6  # 390 micras
+
+# Cargar muestra compleja desde CSV
+def cargar_muestra(path):
+    raw = open(path, 'r').read().replace('i', 'j')
+    tokens = raw.replace(',', ' ').split()
+    vals = np.array([complex(t) for t in tokens])
+    N = int(np.sqrt(len(vals)))
+    campo = vals.reshape(N, N)
+    dx = ANCHO_MUESTRA / N
+    return campo, dx
+
+# Crear grilla de frecuencias
+def freq_grid(N, dx):
+    f = fftshift(fftfreq(N, dx))
+    FX, FY = np.meshgrid(f, f)
+    R = np.sqrt(FX**2 + FY**2)
+    return FX, FY, R
+
+# Pupilas
+
+# Pupila de fase central
+def pupila_central_phase(N, dx, NA, lam, frac=0.06):
+    FX, FY, R = freq_grid(N, dx)
+    f_cut = NA / lam
+    P_amp = (R <= f_cut).astype(float)
+    P_phase = np.zeros_like(R)
+    P_phase[R <= frac * f_cut] = np.pi/2
+    return P_amp * np.exp(1j * P_phase)
+
+# Pupila de fase semiplanar
+def pupila_halfplane(N, dx, NA, lam):
+    FX, FY, R = freq_grid(N, dx)
+    f_cut = NA / lam
+    P_amp = (R <= f_cut).astype(float)
+    P_phase = np.zeros_like(R)
+    P_phase[FX < 0] = np.pi/2
+    return P_amp * np.exp(1j * P_phase)
+
+# Simulación FFT
+def simular(campo, dx, pupila, f_TL, f_MO):
+    N = campo.shape[0]
+    F = fft2(campo)
+    FP = F * ifftshift(pupila)
+    img_field = ifft2(FP)
+    dx_img = dx * (f_TL / f_MO)
+    return img_field, dx_img
+
+# ===========================================
+# =============== MAIN =======================
+# ===========================================
 
 def main():
-    """
-    Función principal para ejecutar la simulación del Punto 3.
-    """
-    # Cargar la muestra biológica
-    ruta_muestra = 'data/MuestraBio_E01.csv'
-    campo_entrada, dx_entrada = cargar_muestra_biologica(ruta_muestra, ANCHO_MUESTRA_BIO, N_MALLA)
+    # Cargar muestra
+    campo, dx = cargar_muestra(r"C:\Users\esteb\Downloads\UNIVERSIDAD NACIONAL\UNIVERSIDAD NACIONAL\DÉCIMO SEMESTRE\ÓPTICA\INSTRUMENTOS ÓPTICOS\MuestraBio_E04.csv")
+    print("Muestra cargada correctamente.")
 
-    print(f"Muestra biológica cargada. dx_entrada = {dx_entrada:.2e} m")
+    # Pupilas
+    pupA = pupila_central_phase(campo.shape[0], dx, NA, LAMBDA)
+    pupB = pupila_halfplane(campo.shape[0], dx, NA, LAMBDA)
 
-    # --- Propagación hasta el plano de la pupila (Plano de Fourier) ---
-    # Matriz ABCD para la primera parte del sistema 4f (hasta la pupila)
-    A1, B1, C1, D1 = 0, DISTANCIA_FOCAL_MO, -1/DISTANCIA_FOCAL_MO, 1
+    # Simulación
+    imgA, dx_img = simular(campo, dx, pupA, f_TL, f_MO)
+    imgB, _ = simular(campo, dx, pupB, f_TL, f_MO)
 
-    campo_intermedio, dx_intermedio = propagar_abcd(
-        campo_entrada, dx_entrada, LONGITUD_ONDA, A1, B1, C1, D1
-    )
+    amp = np.abs(campo)
+    fase = np.angle(campo)
+    intensidad_A = np.abs(imgA)**2
+    intensidad_B = np.abs(imgB)**2
 
-    # --- Diseño y aplicación de la pupila de contraste de fase ---
-    pupila_contraste = disenar_pupila_contraste_fase(N_MALLA, dx_intermedio, DISTANCIA_FOCAL_MO, APERTURA_NUMERICA_MO)
+    # =====================================================
+    #               VISUALIZACIÓN 2×2
+    # =====================================================
 
-    campo_con_pupila = campo_intermedio * pupila_contraste
+    N = campo.shape[0]
+    x = np.linspace(0, N*dx*1e6, N)  # en micras
+    y = np.linspace(0, N*dx*1e6, N)
 
-    # --- Propagación desde la pupila hasta el plano imagen ---
-    # Matriz ABCD para la segunda parte del sistema 4f
-    A2, B2, C2, D2 = 1, DISTANCIA_FOCAL_TL, -1/DISTANCIA_FOCAL_TL, 0
+    plt.figure(figsize=(15, 10))
 
-    campo_salida, dx_salida = propagar_abcd(
-        campo_con_pupila, dx_intermedio, LONGITUD_ONDA, A2, B2, C2, D2
-    )
+    # ---------------------------
+    # Amplitud original
+    # ---------------------------
+    ax = plt.subplot(2,2,1)
+    plt.imshow(amp, cmap="gray", extent=[x.min(), x.max(), y.max(), y.min()])
+    plt.title("Amplitud original", pad=10)
+    cbar = plt.colorbar()
+    cbar.formatter.set_scientific(False)
+    cbar.formatter.set_useOffset(False)
+    cbar.update_ticks()
+    plt.xlabel("x (µm)")
+    plt.ylabel("y (µm)")
 
-    print(f"Propagación completada. dx_salida = {dx_salida:.2e} m")
+    # ---------------------------
+    # Fase envuelta
+    # ---------------------------
+    ax = plt.subplot(2,2,2)
+    plt.imshow(fase, cmap="twilight", extent=[x.min(), x.max(), y.max(), y.min()])
+    plt.title("Fase envuelta", pad=10)
+    cbar = plt.colorbar()
+    cbar.formatter.set_scientific(False)
+    cbar.formatter.set_useOffset(False)
+    cbar.update_ticks()
+    plt.xlabel("x (µm)")
+    plt.ylabel("y (µm)")
 
-    # --- Visualización de resultados ---
-    # Extraer fase y amplitud del campo de entrada original
-    fase_original = np.angle(campo_entrada)
-    amplitud_original = np.abs(campo_entrada)
+    # ---------------------------
+    # Pupila A
+    # ---------------------------
+    ax = plt.subplot(2,2,3)
+    plt.imshow(intensidad_A, cmap="gray", extent=[x.min(), x.max(), y.max(), y.min()])
+    plt.title("Imagen Pupila A (central phase)", pad=10)
+    cbar = plt.colorbar()
+    cbar.formatter.set_scientific(False)
+    cbar.formatter.set_useOffset(False)
+    cbar.update_ticks()
+    plt.xlabel("x (µm)")
+    plt.ylabel("y (µm)")
 
-    # Calcular la intensidad de la imagen final
-    intensidad_final = np.abs(campo_salida)**2
+    # ---------------------------
+    # Pupila B
+    # ---------------------------
+    ax = plt.subplot(2,2,4)
+    plt.imshow(intensidad_B, cmap="gray", extent=[x.min(), x.max(), y.max(), y.min()])
+    plt.title("Imagen Pupila B (half-plane)", pad=10)
+    cbar = plt.colorbar()
+    cbar.formatter.set_scientific(False)
+    cbar.formatter.set_useOffset(False)
+    cbar.update_ticks()
+    plt.xlabel("x (µm)")
+    plt.ylabel("y (µm)")
 
-    # Coordenadas para los gráficos
-    x_entrada_coords = np.linspace(-ANCHO_MUESTRA_BIO/2, ANCHO_MUESTRA_BIO/2, N_MALLA) * 1e6
-    x_salida_coords = np.linspace(-dx_salida*N_MALLA/2, dx_salida*N_MALLA/2, N_MALLA) * 1e6
-
-    # Crear figura para comparar resultados
-    fig, axs = plt.subplots(1, 3, figsize=(18, 6))
-
-    # 1. Mapa de Amplitud Original
-    im1 = axs[0].imshow(amplitud_original, cmap='gray',
-                        extent=[x_entrada_coords.min(), x_entrada_coords.max(), x_entrada_coords.min(), x_entrada_coords.max()])
-    axs[0].set_title('Amplitud del Objeto Original')
-    axs[0].set_xlabel('Posición (μm)')
-    axs[0].set_ylabel('Posición (μm)')
-    fig.colorbar(im1, ax=axs[0], orientation='horizontal', pad=0.15)
-
-    # 2. Mapa de Fase Original (referencia)
-    im2 = axs[1].imshow(fase_original, cmap='twilight',
-                        extent=[x_entrada_coords.min(), x_entrada_coords.max(), x_entrada_coords.min(), x_entrada_coords.max()])
-    axs[1].set_title('Fase del Objeto Original (Referencia)')
-    axs[1].set_xlabel('Posición (μm)')
-    fig.colorbar(im2, ax=axs[1], orientation='horizontal', pad=0.15)
-
-    # 3. Imagen de Intensidad con Contraste de Fase
-    im3 = axs[2].imshow(intensidad_final, cmap='gray',
-                        extent=[x_salida_coords.min(), x_salida_coords.max(), x_salida_coords.min(), x_salida_coords.max()])
-    axs[2].set_title('Imagen de Intensidad (Contraste de Fase)')
-    axs[2].set_xlabel('Posición (μm)')
-    fig.colorbar(im3, ax=axs[2], orientation='horizontal', pad=0.15)
-
-    plt.suptitle('Resultados de la Simulación de Contraste de Fase (Punto 3)')
-    plt.tight_layout(rect=[0, 0.05, 1, 0.95])
-
-    # Guardar la figura
-    ruta_guardado = 'data/output/punto3_contraste_fase.png'
-    plt.savefig(ruta_guardado, dpi=300)
-    print(f"Figura de resultados guardada en: {ruta_guardado}")
-
+    plt.tight_layout()
     plt.show()
 
 if __name__ == "__main__":
     main()
+
+
+
+
